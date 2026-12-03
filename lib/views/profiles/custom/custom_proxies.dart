@@ -97,6 +97,9 @@ extension on ProxyField {
     ProxyField.interfaceName => l.interfaceName,
     ProxyField.routingMark => l.routingMark,
     ProxyField.ipVersion => l.ipVersion,
+    ProxyField.otterToken => 'Token',
+    ProxyField.otterCertificate => 'Certificate',
+    ProxyField.otterEnableQuic => 'Enable QUIC',
   };
 
   bool get isCredential => switch (this) {
@@ -109,7 +112,8 @@ extension on ProxyField {
     ProxyField.publicKey ||
     ProxyField.privateKeyPassphrase ||
     ProxyField.preSharedKey ||
-    ProxyField.authStr => true,
+    ProxyField.authStr ||
+    ProxyField.otterToken => true,
     _ => false,
   };
 

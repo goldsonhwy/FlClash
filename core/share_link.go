@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/metacubex/mihomo/common/convert"
@@ -29,9 +30,137 @@ func handleDecodeShareLinks(params LinesParams) [][]map[string]any {
 		if err != nil {
 			proxies = []map[string]any{}
 		}
+		// mihomo's converter does not know the otter node link, so read it
+		// back here before falling through to the empty result above.
+		if len(proxies) == 0 {
+			if proxy, ok := decodeOtterLink(line); ok {
+				proxies = []map[string]any{proxy}
+			}
+		}
 		results[i] = proxies
 	}
 	return results
+}
+
+// decodeOtterLink reads an otter:// node link back into a proxy mapping. The
+// link is "otter://" + base64(JSON invitation) + optional "#display name"; the
+// invitation pins the certificate, so it is carried verbatim for the otter
+// client to import.
+func decodeOtterLink(line string) (map[string]any, bool) {
+	trimmed := strings.TrimSpace(line)
+	payload, display := splitOtterPayload(trimmed)
+	if payload == "" || !strings.HasPrefix(strings.ToLower(trimmed), "otter://") {
+		return nil, false
+	}
+	invitation := decodeOtterInvitation(payload)
+	if invitation == nil {
+		return nil, false
+	}
+	proxy := map[string]any{
+		"type":    "otter",
+		"name":    otterDisplayName(invitation, display),
+		"server":  invitation["server"],
+		"otter":   invitation,
+	}
+	if cert, ok := invitation["certificate"]; ok {
+		proxy["certificate"] = cert
+	}
+	if name, ok := invitation["server_name"]; ok {
+		proxy["server-name"] = name
+	}
+	if token, ok := invitation["token"]; ok {
+		proxy["token"] = token
+	}
+	if quic, ok := invitation["enable_quic"]; ok {
+		proxy["enable-quic"] = quic
+	}
+	if host, port, err := splitOtterHostPort(invitation["server"]); err == nil {
+		proxy["server"] = host
+		proxy["port"] = port
+	}
+	return proxy, true
+}
+
+// splitOtterPayload separates "otter://payload#display" into payload and the
+// trailing display name. A missing or empty fragment yields an empty display.
+func splitOtterPayload(link string) (payload, display string) {
+	body, after, found := strings.Cut(link, "#")
+	if found {
+		display = after
+	}
+	body = strings.TrimSpace(body)
+	if prefix := strings.TrimPrefix(body, "otter://"); prefix != body {
+		body = strings.TrimSpace(prefix)
+	}
+	return body, display
+}
+
+// decodeOtterInvitation base64-decodes the payload and parses the invitation
+// JSON. It tolerates URL-safe or standard alphabets, with or without padding.
+func decodeOtterInvitation(payload string) map[string]any {
+	decoders := []func(string) ([]byte, error){
+		base64.URLEncoding.DecodeString,
+		base64.RawURLEncoding.DecodeString,
+		base64.StdEncoding.DecodeString,
+		base64.RawStdEncoding.DecodeString,
+	}
+	for _, decode := range decoders {
+		decoded, err := decode(payload)
+		if err != nil || len(decoded) == 0 {
+			continue
+		}
+		var invitation map[string]any
+		if json.Unmarshal(decoded, &invitation) == nil && invitation != nil {
+			return invitation
+		}
+	}
+	return nil
+}
+
+func otterDisplayName(invitation map[string]any, display string) string {
+	if display != "" {
+		return display
+	}
+	if name, ok := invitation["server_name"].(string); ok && name != "" {
+		return name
+	}
+	return "otter"
+}
+
+// splitOtterHostPort splits an invitation server into host and port. A bare
+// host keeps the TLS default port 443; a bracketed IPv6 host has its
+// brackets stripped.
+func splitOtterHostPort(server any) (host string, port int, err error) {
+	value, _ := server.(string)
+	value = strings.TrimSpace(value)
+	if value == "" {
+		err = fmt.Errorf("empty otter server")
+		return
+	}
+	if strings.HasPrefix(value, "[") {
+		inner, tail, found := strings.Cut(value, "]")
+		if !found {
+			err = fmt.Errorf("invalid otter server %q", value)
+			return
+		}
+		host = strings.TrimSpace(inner)
+		if tail != "" {
+			portStr := strings.TrimPrefix(tail, ":")
+			if port, err = strconv.Atoi(portStr); err != nil {
+				return value, 443, fmt.Errorf("invalid otter port %q", portStr)
+			}
+			return
+		}
+		return host, 443, nil
+	}
+	if host, portStr, found := strings.Cut(value, ":"); found && host != "" {
+		if port, err = strconv.Atoi(portStr); err != nil {
+			return value, 443, fmt.Errorf("invalid otter port %q", portStr)
+		}
+		return
+	}
+	// No colon: a bare hostname or a bare IPv6 literal; the TLS default applies.
+	return value, 443, nil
 }
 
 type proxyFields map[string]any
@@ -130,6 +259,8 @@ func encodeShareLink(f proxyFields) string {
 		return encodeAnyTLS(f)
 	case "mieru":
 		return encodeMieru(f)
+	case "otter":
+		return encodeOtterShareLink(f)
 	}
 	return ""
 }
@@ -478,4 +609,38 @@ func encodeMieru(f proxyFields) string {
 	}
 	user := url.UserPassword(f.str("username"), f.str("password"))
 	return shareURL("mierus", user, host, query, f.str("name"))
+}
+
+// encodeOtterShareLink writes an otter node link from a proxy mapping that was
+// decoded with type otter. The invitation is re-serialized to JSON, base64'd in
+// the URL-safe no-padding alphabet, and suffixed with the display name so the
+// link round-trips through decodeOtterLink.
+func encodeOtterShareLink(f proxyFields) string {
+	if f.str("server") == "" {
+		return ""
+	}
+	invitation := f.sub("otter")
+	if len(invitation) == 0 {
+		// Rebuild a minimal invitation from flat fields so a decoded mapping
+		// still encodes back to a usable link.
+		invitation = map[string]any{
+			"server": f.str("server"),
+			"server_name": f.str("server-name"),
+			"token": f.str("token"),
+			"certificate": f.str("certificate"),
+		}
+		if f.flag("enable-quic") {
+			invitation["enable_quic"] = true
+		}
+	}
+	data, err := json.Marshal(invitation)
+	if err != nil {
+		return ""
+	}
+	encoded := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString(data)
+	display := f.str("name")
+	if display == "" {
+		display = f.str("server-name")
+	}
+	return "otter://" + encoded + "#" + display
 }

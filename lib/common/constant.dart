@@ -159,6 +159,7 @@ const shareLinkSchemes = {
   'socks5h',
   'anytls',
   'mierus',
+  'otter',
 };
 
 const stringListEquality = ListEquality<String>();

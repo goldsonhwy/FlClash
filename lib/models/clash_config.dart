@@ -265,6 +265,7 @@ const customProxyTypes = [
   'masque',
   'trusttunnel',
   'openvpn',
+  'otter',
   'tailscale',
   'zerotier',
   'easytier',
@@ -418,6 +419,7 @@ extension CustomProxyExt on CustomProxy {
     'shadowquic' ||
     'gost-relay' ||
     'trusttunnel' => const {'server', 'port'},
+    'otter' => const {'server', 'port', 'otter'},
     _ => const {},
   };
 
@@ -451,6 +453,11 @@ extension CustomProxyExt on CustomProxy {
     'trusttunnel' ||
     'gost-relay' ||
     'openvpn' => const [ProxyField.username, ProxyField.password],
+    'otter' => const [
+      ProxyField.otterToken,
+      ProxyField.otterCertificate,
+      ProxyField.otterEnableQuic,
+    ],
     _ => const [],
   };
 
@@ -609,6 +616,9 @@ extension CustomProxyExt on CustomProxy {
       ProxyField.pluginSkipCertVerify =>
         type == 'ss' && _pluginReads(field.path.last),
       ProxyField.protocolParam || ProxyField.obfsParam => type == 'ssr',
+      ProxyField.otterToken ||
+      ProxyField.otterCertificate ||
+      ProxyField.otterEnableQuic => type == 'otter',
       ProxyField.obfsMode ||
       ProxyField.obfsHost ||
       ProxyField.version => type == 'snell',
